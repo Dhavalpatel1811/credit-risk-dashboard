@@ -1,117 +1,87 @@
-# Credit Risk Dashboard — Loan Default Analysis
+# Credit Risk Dashboard: Loan Default Analysis
 
-> A self-directed data analysis project: cleaning a 150K-row credit dataset, defining risk KPIs, training a default-prediction model, and shipping a Power BI dashboard — end to end, on my own.
+Cleaning a 150,000-borrower credit dataset, finding which groups default most, checking the risk drivers with a model, and presenting the results in Power BI.
 
----
+Personal project. Built with help from Claude as an AI assistant.
 
-## The Brief
+## Key results
 
-My "manager" for this one was Claude. The assignment came in like this:
+- **6x gap in default rate:** 11.62% in the High risk band, against 1.86% in the Low risk band.
+- **Random Forest:** ROC-AUC of 0.85 and 74% recall on defaulters, on a held-out test set (20% of the data).
+- **Main risk drivers:** credit utilization and late payment history, with 88% of the model's feature importance.
 
-> *"You're joining as a junior data analyst on the credit risk team. Here's a raw loan dataset — 150,000 borrowers, one target column: did they seriously default in the next 2 years. I want you to clean it, define the KPIs a risk team would actually care about, build a quick model to confirm what's driving default, and package the whole thing into a dashboard I could screenshot for a stakeholder deck. You've got a 2-4 hour budget. Model quality isn't the point — the risk segmentation is. Go."*
+## Data
 
-No hand-holding beyond that. I owned the analysis decisions, debugged my own outputs, and iterated until the numbers held up.
+[Give Me Some Credit (Kaggle)](https://www.kaggle.com/c/GiveMeSomeCredit): 150,000 borrowers, 10 features and one target (serious payment default in the next 2 years).
 
----
+## 1. Data cleaning
 
-## Step 1 — Data Exploration & Cleaning
+| Problem found | What I did |
+|---|---|
+| Values 96 and 98 in the late payment columns, which are error codes and not real counts | Dropped the 269 rows |
+| One borrower with age 0 | Dropped the row |
+| Extreme values in `DebtRatio` and `RevolvingUtilizationOfUnsecuredLines` | Capped them at 10 and 2 |
+| Missing `MonthlyIncome` (about 20%) | Filled with the median |
+| Missing `NumberOfDependents` (about 2.6%) | Filled with 0 |
 
-Dataset: [Give Me Some Credit (Kaggle)](https://www.kaggle.com/c/GiveMeSomeCredit) — 150,000 borrowers, 10 features + target.
+Result: 149,730 clean rows with no missing values.
 
-First pass with `.isnull().sum()` and `.describe()` flagged the usual real-world mess:
+## 2. Risk segmentation
 
-- `MonthlyIncome` — ~20% missing
-- `NumberOfDependents` — ~2.6% missing
-- `age` — a row with age = 0 (impossible)
-- `NumberOfTimes90DaysLate` / `30-59` / `60-89` — a chunk of rows sitting at **96 or 98**, which turned out to be sentinel/placeholder error codes baked into this dataset, not real late-payment counts
-- `RevolvingUtilizationOfUnsecuredLines` and `DebtRatio` — both are meant to behave like ratios, but had max values in the tens of thousands, wildly distorting the mean vs. median
+The overall default rate is 6.60%.
 
-**What I did:**
-- Dropped the ~269 rows carrying the 96/98 sentinel values
-- Dropped the single age = 0 row
-- Winsorized (capped, didn't drop) `DebtRatio` at 10 and `RevolvingUtilizationOfUnsecuredLines` at 2, to keep the ~19% of rows they affected without letting extreme outliers distort the stats
-- Imputed missing `MonthlyIncome` with the median, `NumberOfDependents` with 0
+I built a simple risk score from debt ratio and credit utilization, then split borrowers into three equal groups:
 
-Result: **149,730 clean rows, zero nulls.**
-
-`[ 📷 screenshot: cleaning code + output ]`
-`[ 💻 code: see Test.ipynb ]`
-
----
-
-## Step 2 — KPI Definition
-
-This is the part that mattered most — the model is a footnote, the segmentation is the deliverable.
-
-- **Overall default rate:** 6.60%
-- **Default rate by age band** — clean, monotonic decline: 11.10% (`<30`) down to 2.25% (`70+`). Younger borrowers default at ~5x the rate of the oldest cohort.
-- **Risk Band** (composite score from `DebtRatio` + `RevolvingUtilization`, split into tertiles):
-
-| Risk Band | Default Rate |
+| Risk band | Default rate |
 |---|---|
 | Low | 1.86% |
 | Medium | 6.31% |
 | High | 11.62% |
 
-**High-risk borrowers default at ~6.2x the rate of low-risk borrowers.** That's the headline number.
+Age also matters: the default rate falls steadily from 11.10% in the youngest group (30 and under) to 2.25% in the oldest (over 70).
 
-One thing I caught and didn't sweep under the rug: the income-bracket breakdown came out non-monotonic (Q3 spiking above Q1/Q2). Dug into it and found the median-imputation on the missing 20% of `MonthlyIncome` created an artificial cluster that landed entirely inside one quintile, distorting that bracket. Flagged it as a known limitation instead of presenting a misleading chart.
+## 3. Model
 
-`[ 📷 screenshot: KPI outputs ]`
+Only about 7% of borrowers default, so both models use balanced class weights. I compare them on ROC-AUC and recall, because accuracy is misleading here: always predicting "no default" would already be about 93% accurate.
 
----
+| Model | ROC-AUC | Recall (defaulters) | Precision (defaulters) |
+|---|---|---|---|
+| Logistic Regression | 0.848 | 72% | 21% |
+| Random Forest | 0.854 | 74% | 21% |
 
-## Step 3 — Quick Model
+Top features in the Random Forest:
 
-Logistic Regression and Random Forest, both with `class_weight='balanced'` (the target is ~7% imbalanced, so this was necessary to stop the model from just predicting "no default" for everyone).
+1. Credit utilization (0.38)
+2. Times 90+ days late (0.20)
+3. Times 30-59 days late (0.19)
+4. Times 60-89 days late (0.10)
+5. Age (0.04)
 
-| Model | ROC-AUC | Recall (defaulters) |
-|---|---|---|
-| Logistic Regression | 0.848 | 72% |
-| Random Forest | 0.854 | 74% |
+The model confirms credit utilization, one of the two parts of the risk score, as the strongest driver. Debt ratio, the other part, adds little (0.02).
 
-Accuracy (~80%) is intentionally not the headline metric — a naive model predicting "no default" for everyone would already score ~93% on this imbalanced data. AUC and recall are the numbers that actually mean something here.
+## 4. Power BI dashboard
 
-**Top risk factors (feature importance):**
-1. Revolving credit utilization
-2. 90+ days late history
-3. 30-59 days late history
-4. 60-89 days late history
-5. Age
+I exported the cleaned data and the model predictions to CSV, then built a dashboard with a KPI header and four visuals: default rate by risk band, default rate by age group, top risk factors, and predicted risk distribution.
 
-These four delinquency/utilization features account for ~90% of the model's predictive power — which independently validates the risk-band segmentation from Step 2.
+## Limitations
 
-`[ 📷 screenshot: model output `
-`[ 💻 code: see Test.ipynb ]`
+- Precision is low: about 4 in 5 borrowers flagged by the model did not default. It is useful for finding risk drivers, not for making automatic credit decisions.
+- Filling missing incomes with the median put about 30,000 borrowers on the same value. The income brackets became very uneven (one has only 54 borrowers), so I do not use that breakdown as a result.
+- The risk score is a simple average of two features. Adding late payment history would be the next improvement.
 
----
+## Run it
 
-## Step 4 — Power BI Dashboard
+```bash
+pip install pandas numpy scikit-learn jupyter
+jupyter notebook Test.ipynb
+```
 
-Exported the cleaned data + model predictions to CSV and built a 4-visual dashboard: risk-band default rate (color-coded green/amber/red), age-group default rate, top risk factors, and predicted-risk distribution — plus a KPI header card.
+## Files
 
-`[ 🔗 https://aivancity-my.sharepoint.com/:u:/r/personal/dhavalkumar_patel_aivancity_education/Documents/credit-risk-dashboard.pbix?d=w35c126c213674076aa0e57b9478d28a3&csf=1&web=1&e=OVgr9d ]`
+- `Test.ipynb`: cleaning, KPIs and models
+- `cs-training.csv`: raw dataset
+- `credit_risk_cleaned.csv`: cleaned data and model predictions, used in Power BI
 
----
+## Tools
 
-## The Takeaway
-
-> Borrowers in the High risk band — driven primarily by revolving credit utilization and delinquency history — default at **11.62%**, roughly **6x** the rate of the Low risk band (1.86%). A Random Forest model trained on the same features confirms this, reaching an AUC of 0.85 and correctly flagging ~74% of actual defaulters, with utilization and payment history alone explaining nearly 90% of the model's predictive signal.
-
----
-
-## Manager's Review (10/10... or is it?)
-
-`[ fill in after the LinkedIn post — this is where the "rating" story beat goes ]`
-
----
-
-## Tech Stack
-
-`Python` · `Pandas` · `scikit-learn` (Logistic Regression, Random Forest) · `Power BI`
-
-## Repo Contents
-
-- `Test.ipynb` — full cleaning, KPI, and modeling code
-- `credit_risk_cleaned.csv` — cleaned dataset used for the dashboard
-- `dashboard/` — Power BI file + screenshots
+Python, Pandas, Scikit-learn, Power BI
